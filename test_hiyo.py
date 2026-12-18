@@ -73,7 +73,7 @@ class TestSimplifyName(unittest.TestCase):
         self.assertEqual(hc.simplify_name("Song [dQw4w9WgXcQ]"), "Song")
 
     def test_drops_artist_prefix(self):
-        self.assertEqual(hc.simplify_name("Artist - Song Title"), "Artist")
+        self.assertEqual(hc.simplify_name("Artist - Song Title"), "Song Title")
 
     def test_removes_feat_artist(self):
         out = hc.simplify_name("My Song (feat. Someone Else)")
@@ -84,6 +84,12 @@ class TestSimplifyName(unittest.TestCase):
         self.assertTrue(hc.simplify_name("..."))
         self.assertTrue(hc.simplify_name("---"))
         self.assertTrue(hc.simplify_name("【】"))
+
+    def test_keeps_cjk_and_kana_titles(self):
+        """Regression: the junk-char filter used to delete every CJK glyph,
+        turning all Japanese/Chinese titles into 'untitled'."""
+        for raw in ("日本語の歌", "君の名は", "月亮代表我的心"):
+            self.assertEqual(hc.simplify_name(raw), raw)
 
     def test_strips_reserved_filename_chars(self):
         out = hc.simplify_name('a<b>c:d"e/f\\g|h?i*j')
@@ -105,6 +111,11 @@ class TestSimplifyName(unittest.TestCase):
     def test_safe_stem_fixes_empty(self):
         self.assertTrue(hc.safe_stem("   "))
         self.assertTrue(hc.safe_stem("..."))
+
+    def test_safe_stem_blocks_reserved_with_extension(self):
+        """Windows treats CON.foo as the CON device, not a normal name."""
+        for raw in ("CON.foo", "nul.tar.gz", "COM1.backup"):
+            self.assertTrue(hc.safe_stem(raw).startswith("_"), raw)
 
     def test_truncates_long_names(self):
         self.assertLessEqual(len(hc.simplify_name("word " * 60)), 60)
@@ -333,6 +344,38 @@ class TestBuildFfmpegCmd(unittest.TestCase):
                                   self.codec["codec"], self.codec, self.s)
         self.assertIn("loudnorm", cmd[cmd.index("-af") + 1])
 
+    def test_opus_snaps_to_supported_rate(self):
+        """Regression: 44100 Hz is not a valid Opus rate and failed 100%."""
+        info = hc.CODECS[".opus"]
+        self.s.sample_rate = 44100
+        cmd = hc.build_ffmpeg_cmd(Path("a.flac"), Path("a.opus"),
+                                  info["codec"], info, self.s)
+        self.assertEqual(cmd[cmd.index("-ar") + 1], "48000")
+
+    def test_wma_clamps_rate_and_channels(self):
+        """Regression: a 96 kHz / 5.1 source crashed wmav2 when unclamped."""
+        info = hc.CODECS[".wma"]
+        cmd = hc.build_ffmpeg_cmd(Path("a.flac"), Path("a.wma"),
+                                  info["codec"], info, self.s,
+                                  src_sr=96000, src_channels=6)
+        self.assertEqual(cmd[cmd.index("-ar") + 1], "48000")
+        self.assertEqual(cmd[cmd.index("-ac") + 1], "2")
+
+    def test_normalize_pins_output_rate(self):
+        """loudnorm upsamples to 192 kHz internally; the output must stay at
+        the source rate instead of ballooning."""
+        self.s.normalize = True
+        info = hc.CODECS[".flac"]
+        cmd = hc.build_ffmpeg_cmd(Path("a.wav"), Path("a.flac"),
+                                  info["codec"], info, self.s, src_sr=44100)
+        self.assertEqual(cmd[cmd.index("-ar") + 1], "44100")
+
+    def test_clamp_sample_rate_pure(self):
+        self.assertEqual(hc.clamp_sample_rate(hc.CODECS[".opus"], 44100), 48000)
+        self.assertEqual(hc.clamp_sample_rate(hc.CODECS[".opus"], 12000), 12000)
+        self.assertEqual(hc.clamp_sample_rate(hc.CODECS[".wma"], 192000), 48000)
+        self.assertEqual(hc.clamp_sample_rate(hc.CODECS[".mp3"], 0), 0)
+
     def test_destination_is_last_arg(self):
         dst = Path("out") / "a.mp3"
         cmd = hc.build_ffmpeg_cmd(Path("a.flac"), dst,
@@ -414,7 +457,7 @@ class TestSettings(unittest.TestCase):
 
 class TestGetShortName(unittest.TestCase):
     def test_splits_on_dash(self):
-        self.assertEqual(hc.get_short_name("Artist - Song"), "Artist")
+        self.assertEqual(hc.get_short_name("Artist - Song"), "Song")
 
     def test_leaves_plain_name(self):
         self.assertEqual(hc.get_short_name("Song"), "Song")

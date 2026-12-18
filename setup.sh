@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-set -e
+# No `set -e`: the error branches below are part of the recovery logic, and
+# errexit would exit before they could run.
+#
+# HiyoConvert setup for Linux and macOS.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -41,15 +44,19 @@ elif command -v apk &>/dev/null; then
     PKG="apk"
 fi
 
+# Install every package name given. Callers pass several names
+# (python3 python3-pip python3-venv) and the old version silently installed
+# only the first one.
 pkg_install() {
-    local pkg_name="$1"
+    [ "$#" -gt 0 ] || return 1
+    [ -n "$PKG" ] || return 1
     case "$PKG" in
-        apt)    sudo apt update -qq && sudo apt install -y "$pkg_name" ;;
-        dnf)    sudo dnf install -y "$pkg_name" ;;
-        yum)    sudo yum install -y "$pkg_name" ;;
-        zypper) sudo zypper install -y "$pkg_name" ;;
-        pacman) sudo pacman -S --noconfirm "$pkg_name" ;;
-        apk)    sudo apk add "$pkg_name" ;;
+        apt)    sudo apt-get update -qq && sudo apt-get install -y "$@" ;;
+        dnf)    sudo dnf install -y "$@" ;;
+        yum)    sudo yum install -y "$@" ;;
+        zypper) sudo zypper install -y "$@" ;;
+        pacman) sudo pacman -S --noconfirm "$@" ;;
+        apk)    sudo apk add "$@" ;;
         *)      return 1 ;;
     esac
 }
@@ -66,12 +73,12 @@ for cmd in python3 python; do
 done
 
 if [ -z "$PYTHON" ]; then
-    echo " [..] Python not found — installing..."
+    echo " [..] Python not found - installing..."
     if [ -n "$IS_LINUX" ] && [ -n "$PKG" ]; then
         pkg_install python3 python3-pip python3-venv 2>/dev/null || pkg_install python3
     elif [ -n "$IS_MAC" ]; then
         if command -v brew &>/dev/null; then
-            brew install python@3.14
+            brew install python@3.14 || brew install python
         else
             echo " [!] Install Homebrew first: https://brew.sh"
             echo "     Or run: xcode-select --install"
@@ -101,36 +108,58 @@ fi
 # Check / Install pip
 # ------------------------------------------------------------
 if ! $PYTHON -m pip --version &>/dev/null; then
-    echo " [..] pip not found — installing..."
+    echo " [..] pip not found - installing..."
     if [ -n "$IS_LINUX" ] && [ -n "$PKG" ]; then
-        pkg_install python3-pip python3-venv 2>/dev/null || true
+        pkg_install python3-pip python3-venv 2>/dev/null || pkg_install python3-pip
     fi
     if ! $PYTHON -m pip --version &>/dev/null; then
-        curl -sS https://bootstrap.pypa.io/get-pip.py | $PYTHON
+        if command -v curl &>/dev/null; then
+            TMP_PIP="$(mktemp)"
+            # -f: an HTTP error page is not a Python script.
+            if curl -fsSL https://bootstrap.pypa.io/get-pip.py -o "$TMP_PIP"; then
+                $PYTHON "$TMP_PIP" || true
+            fi
+            rm -f "$TMP_PIP"
+        elif command -v wget &>/dev/null; then
+            TMP_PIP="$(mktemp)"
+            if wget -qO "$TMP_PIP" https://bootstrap.pypa.io/get-pip.py; then
+                $PYTHON "$TMP_PIP" || true
+            fi
+            rm -f "$TMP_PIP"
+        else
+            echo " [!] Neither curl nor wget is available to bootstrap pip."
+        fi
     fi
 fi
-echo " [OK] pip: $($PYTHON -m pip --version 2>&1 | head -1)"
 
 # ------------------------------------------------------------
 # Check / Install ffmpeg
 # ------------------------------------------------------------
 if ! command -v ffmpeg &>/dev/null; then
-    echo " [..] ffmpeg not found — installing..."
+    echo " [..] ffmpeg not found - installing..."
     INSTALLED=0
 
     if [ -n "$IS_LINUX" ] && [ -n "$PKG" ]; then
         case "$PKG" in
             apt)
                 # ffmpeg may be in deb-multimedia or standard repos
-                sudo apt update -qq && sudo apt install -y ffmpeg 2>/dev/null || {
+                sudo apt-get update -qq && sudo apt-get install -y ffmpeg 2>/dev/null || {
                     # Try snap as fallback
                     command -v snap &>/dev/null && sudo snap install ffmpeg 2>/dev/null
                 }
                 ;;
             dnf)
                 sudo dnf install -y ffmpeg 2>/dev/null || {
-                    # RHEL: enable RPM Fusion first
-                    sudo dnf install -y https://download1.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm 2>/dev/null
+                    # RPM Fusion is needed on RHEL/Fedora. Fedora has no
+                    # %rhel macro, which used to produce a literal "%rhel" URL.
+                    if [ -f /etc/fedora-release ]; then
+                        REL="$(rpm -E %fedora)"
+                        RPMF_URL="https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-${REL}.noarch.rpm"
+                    else
+                        REL="$(rpm -E %rhel)"
+                        RPMF_URL="https://download1.rpmfusion.org/free/el/rpmfusion-free-release-${REL}.noarch.rpm"
+                    fi
+                    sudo dnf install -y "$RPMF_URL" 2>/dev/null
                     sudo dnf install -y ffmpeg
                 }
                 ;;
@@ -163,13 +192,33 @@ fi
 echo " [OK] ffmpeg: $(ffmpeg -version 2>&1 | head -1)"
 
 # ------------------------------------------------------------
-# Install Python packages
+# Install Python packages (inside a venv when possible)
 # ------------------------------------------------------------
 echo " [..] Installing Python packages..."
-$PYTHON -m pip install -r requirements.txt --quiet
-if [ $? -ne 0 ]; then
-    echo " [!] pip install failed."
-    exit 1
+VENV_DIR="$SCRIPT_DIR/.venv"
+if ! $PYTHON -m venv "$VENV_DIR" 2>/dev/null; then
+    # Debian/Ubuntu put venv in a separate package.
+    if [ -n "$IS_LINUX" ] && [ -n "$PKG" ]; then
+        pkg_install python3-venv 2>/dev/null || true
+    fi
+    $PYTHON -m venv "$VENV_DIR" 2>/dev/null || true
+fi
+
+if [ -x "$VENV_DIR/bin/python" ]; then
+    PIP_PY="$VENV_DIR/bin/python"
+else
+    # No venv: system pip may refuse with externally-managed-environment.
+    PIP_PY="$PYTHON"
+fi
+
+if ! "$PIP_PY" -m pip install -r requirements.txt --quiet; then
+    echo " [..] Retrying with --user..."
+    if ! "$PIP_PY" -m pip install --user -r requirements.txt --quiet; then
+        echo " [!] pip install failed."
+        echo "     Try manually:"
+        echo "       $PYTHON -m venv .venv && .venv/bin/pip install -r requirements.txt"
+        exit 1
+    fi
 fi
 echo " [OK] Packages installed"
 
@@ -187,7 +236,7 @@ echo "   Setup complete!"
 echo ""
 echo "   Quick start:"
 echo "     Double-click  convert.sh"
-echo "     Or run:       $PYTHON hiyo-convert.py"
-echo "     Or with path: $PYTHON hiyo-convert.py ~/Music"
+echo "     Or run:       \"$PIP_PY\" hiyo-convert.py"
+echo "     Or with path: \"$PIP_PY\" hiyo-convert.py ~/Music"
 echo " ==============================="
 echo ""

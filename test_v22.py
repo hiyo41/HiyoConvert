@@ -78,11 +78,13 @@ class TestPlanJobs(unittest.TestCase):
         names = [dst.name for _, dst, _ in jobs]
         self.assertEqual(names, ["Song.mp3", "Song_1.mp3"])
 
-    def test_reserves_existing_files(self):
+    def test_existing_output_is_kept_for_skip(self):
+        """With --out, an existing destination must be reported as skipped,
+        not renamed to Song_1 on every rerun."""
         self.out.mkdir()
         (self.out / "Song.mp3").write_bytes(b"old")
         jobs = hc.plan_jobs(self._files(), ".mp3", self.s, self.root)
-        self.assertEqual([dst.name for _, dst, _ in jobs], ["Song_1.mp3", "Song_2.mp3"])
+        self.assertEqual([dst.name for _, dst, _ in jobs], ["Song.mp3", "Song_1.mp3"])
 
     def test_dry_run_does_not_create_directories(self):
         self.s.dry_run = True
@@ -114,6 +116,12 @@ class TestPlanDownloadJobs(unittest.TestCase):
         self.assertEqual([dst.name for _, dst, _ in jobs],
                          ["Artist_Song.mp3", "Artist_Song_1.mp3"])
         self.assertTrue(self.out.is_dir())
+
+    def test_simplify_and_diacritics_applied(self):
+        s = hc.Settings(output_dir=self.out, simplify=True, strip_diacritics=True)
+        jobs = hc.plan_download_jobs(
+            [(self.root / "a.webm", "Bài Hát (Official Video)")], ".mp3", s)
+        self.assertEqual(jobs[0][1].name, "Bai Hat.mp3")
 
 
 class TestSameFormat(unittest.TestCase):
@@ -215,9 +223,18 @@ class TestEntryFilepath(unittest.TestCase):
                          self.root / "abc.webm")
 
     def test_id_prefix_fallback(self):
+        """Only an exact stem match is trustworthy: a prefix can belong to
+        another video, a .part file or an .info.json sidecar."""
         (self.root / "abcXYZ.webm").write_bytes(b"x")
+        self.assertIsNone(hc._entry_filepath({"id": "abc"}, self.root))
+
+    def test_partial_and_sidecar_files_ignored(self):
+        (self.root / "abc.part").write_bytes(b"x")
+        (self.root / "abc.ytdl").write_bytes(b"x")
+        self.assertIsNone(hc._entry_filepath({"id": "abc"}, self.root))
+        (self.root / "abc.webm").write_bytes(b"x")
         self.assertEqual(hc._entry_filepath({"id": "abc"}, self.root),
-                         self.root / "abcXYZ.webm")
+                         self.root / "abc.webm")
 
     def test_search_wrapper_unwraps_first_entry(self):
         (self.root / "vid.webm").write_bytes(b"x")
@@ -255,6 +272,83 @@ class TestSettingsV22(unittest.TestCase):
         cfg.write_text("{oops", encoding="utf-8")
         with mock.patch.object(hc, "CONFIG_PATH", cfg):
             self.assertIsNone(hc.load_saved_lang())
+
+    def test_keeps_originals_by_default(self):
+        """CLI deletion is opt-in: a typo must not wipe a library."""
+        self.assertTrue(hc.Settings().keep)
+
+    def test_wrong_types_from_json_fall_back(self):
+        s = hc.Settings.from_dict({"quality": "high", "output_dir": 123,
+                                   "channels": 9, "normalize": "yes",
+                                   "sample_rate": -5})
+        self.assertEqual(s.quality, 5)
+        self.assertIsNone(s.output_dir)
+        self.assertEqual(s.channels, 0)
+        self.assertFalse(s.normalize)
+        self.assertEqual(s.sample_rate, 0)
+
+
+class TestTranslations(unittest.TestCase):
+    def tearDown(self):
+        hc.L = hc.LANG["en"]
+
+    def test_bilingual_strings_are_not_truncated(self):
+        """Regression: tr() split every value on ' / ', cutting real text."""
+        for lang in ("en", "vi"):
+            hc.L = hc.LANG[lang]
+            self.assertIn("Spotify", hc.tr("src_url"), lang)
+            self.assertIn("y", hc.tr("confirm_run"), lang)
+            self.assertTrue(hc.tr("press_enter").endswith("..."), lang)
+
+    def test_missing_key_falls_back_to_english(self):
+        hc.L = hc.LANG["vi"]
+        self.assertEqual(hc.tr("not_a_real_key"), "not_a_real_key")
+        hc.L = {}
+        self.assertEqual(hc.tr("ok"), hc.LANG["en"]["ok"])
+
+
+class TestConfirm(unittest.TestCase):
+    def setUp(self):
+        hc.L = hc.LANG["en"]
+
+    def _confirm(self, answer, settings=None):
+        with mock.patch.object(hc, "ask", lambda *a, **k: answer), \
+                mock.patch.object(hc.sys, "stdout", io.StringIO()):
+            return hc.confirm(1, None, ".mp3", hc.CODECS[".mp3"],
+                              settings or hc.Settings())
+
+    def test_requires_explicit_yes(self):
+        for answer in ("", " ", "q", "n", "no", "\x03"):
+            self.assertFalse(self._confirm(answer), repr(answer))
+        for answer in ("y", "Y", "yes", " YES "):
+            self.assertTrue(self._confirm(answer), repr(answer))
+
+
+class TestReuseSameFormat(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_same_format_download_is_moved_not_dropped(self):
+        src = self.root / "a.m4a"
+        src.write_bytes(b"audio")
+        dst = self.root / "out" / "Song.m4a"
+        rest, moved = hc.reuse_same_format([(src, dst, "Song")], hc.Settings())
+        self.assertEqual((rest, moved), ([], 1))
+        self.assertTrue(dst.exists())
+        self.assertFalse(src.exists())
+
+    def test_different_format_stays_in_batch(self):
+        src = self.root / "a.webm"
+        src.write_bytes(b"audio")
+        dst = self.root / "Song.mp3"
+        rest, moved = hc.reuse_same_format([(src, dst, "Song")], hc.Settings())
+        self.assertEqual(moved, 0)
+        self.assertEqual(rest, [(src, dst, "Song")])
+        self.assertFalse(dst.exists())
 
 
 class TestInputUrls(unittest.TestCase):

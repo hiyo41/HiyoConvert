@@ -1,14 +1,15 @@
+#!/usr/bin/env python3
 """HiyoConvert - batch audio converter (multithreaded, ffmpeg backend).
 
 Design notes:
   - One file on purpose. No modules, no registries. Menu and CLI share
     every function below the UI layer.
-  - Originals are deleted ONLY after ffmpeg exits 0 and the output file
-    exists with non-zero size. Anything else keeps the original.
+  - Originals are kept by default and deleted ONLY after ffmpeg exits 0 and
+    the output file exists with non-zero size. Anything else keeps the original.
   - Quality is one number 1-10, mapped per codec by quality_params().
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 import argparse
 import io
@@ -60,6 +61,28 @@ class C:
     CYN = "\033[96m"
     WHT = "\033[97m"
     LG = "\033[90m"
+
+
+def _init_console():
+    """Enable ANSI on Windows TTYs, drop colours when output is redirected."""
+    if sys.platform == "win32" and sys.stdout.isatty():
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+            mode = ctypes.c_uint32()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VT
+        except Exception:
+            pass
+    if not sys.stdout.isatty():
+        for name in ("BOLD", "DIM", "ITALIC", "RST", "RED", "GRN", "YLW",
+                     "BLU", "MAG", "CYN", "WHT", "LG"):
+            setattr(C, name, "")
+
+
+_init_console()
 
 
 _lock = threading.Lock()
@@ -144,34 +167,29 @@ def spinner_task(msg, task_fn, *args):
 LANG = {
     "en": {
         "title": "=== HiyoConvert ===",
-        "lang": "Language / Ngôn ngữ:",
-        "choose_lang": "Choose language / Chọn ngôn ngữ:",
-        "quit": "Quit / Thoát",
-        "all": "All / Tất cả",
+        "quit": "Quit",
+        "all": "All",
         "ok": "OK",
         "skip": "SKIP",
         "fail": "FAIL",
-        "done": "Done / Xong",
+        "done": "Done",
         "time": "Time",
         "threads": "Threads",
-        "no_ffmpeg": "ffmpeg not found. Install: winget install Gyan.FFmpeg",
-        "no_files": "No files found / Không tìm thấy file",
+        "no_ffmpeg": "ffmpeg not found.",
+        "no_files": "No files found",
         "converting": "Converting",
         "files": "files",
         "scanning": "Scanning",
         "found": "Found",
         "lossless": "lossless",
-        "original": "Original / Gốc",
-        "none": "None / Không",
-        "off": "OFF",
-        "on": "ON",
+        "original": "Original",
+        "none": "None",
         "yes": "YES",
         "no": "NO",
-        "press_enter": "Press Enter / Nhấn Enter...",
-        "back_to_menu": "Back to menu / Quay lại menu",
+        "press_enter": "Press Enter...",
+        "back_to_menu": "Back to menu",
         "current_src": "Current source",
         "target": "Target",
-        "pick_target": "Pick target format / Chọn định dạng đích",
         "change_dir": "Change source dir",
         "settings_hdr": "Settings",
         "quality": "Quality",
@@ -185,34 +203,26 @@ LANG = {
         "keep": "Keep originals",
         "dry_run": "Dry-run",
         "start_now": "START",
-        "choose_dir_title": "Select directory / Chọn thư mục",
-        "choose_dir_curr": "Use current directory / Dùng thư mục hiện tại",
-        "choose_dir_enter": "Enter path manually / Nhập đường dẫn thủ công",
-        "choose_dir_browse": "Browse / Duyệt thư mục",
-        "choose_dir_path": "Full path / Đường dẫn",
-        "choose_dir_invalid": "Invalid path / Đường dẫn không hợp lệ",
-        "choose_dir_pick": "Pick an option / Chọn một mục",
-        "source_type": "Source type",
-        "local_files": "Local files / File cục bộ",
-        "youtube": "YouTube / Spotify URL",
+        "choose_dir_title": "Select directory",
+        "choose_dir_curr": "Use current directory",
+        "choose_dir_enter": "Enter path manually",
+        "choose_dir_browse": "Browse",
+        "choose_dir_path": "Full path",
+        "choose_dir_invalid": "Invalid path",
         "enter_urls": "Enter URLs (comma or space separated, blank line to finish)",
-        "no_urls": "No URLs entered / Chưa nhập URL",
-        "invalid_url": "Invalid URL / URL không hợp lệ",
-        "download_error": "Download failed / Tải thất bại",
+        "no_urls": "No URLs entered",
+        "invalid_url": "Invalid URL",
         "confirm_title": "CONFIRM",
-        "confirm_line": "converting",
         "confirm_warn_keep": "Originals are KEPT",
         "confirm_warn_delete": "ORIGINALS WILL BE DELETED after each successful convert",
-        "confirm_run": "Enter to run / Esc to go back",
+        "confirm_run": "Type y to run, q to go back",
         "summary_title": "SUMMARY",
         "interrupted": "Interrupted. Waiting for current file to finish...",
         "cancelled": "cancelled",
         "eta": "left",
         "per_sec": "files/s",
-        "processing": "Working on",
         "failed_list": "Failed files",
         "log_at": "Log",
-        "of": "of",
         "to": "to",
         "size": "Size",
         "smaller": "smaller",
@@ -221,45 +231,38 @@ LANG = {
         "would_convert": "Would convert",
         "src_local": "Local files",
         "src_url": "YouTube / Spotify URLs",
-        "cfg_saved": "Settings saved",
-        "err_ff": "ffmpeg failed",
         "no_output": "no output produced",
         "deleted": "originals deleted",
         "downloading": "Downloading",
-        "playlist": "playlist",
+        "reused": "already in target format",
         "src_filter": "Source filter",
-        "language": "Language / Ngôn ngữ",
+        "language": "Language",
     },
     "vi": {
         "title": "=== HiyoConvert ===",
-        "lang": "Ngôn ngữ / Language:",
-        "choose_lang": "Chọn ngôn ngữ / Choose language:",
-        "quit": "Thoát / Quit",
-        "all": "Tất cả / All",
+        "quit": "Thoát",
+        "all": "Tất cả",
         "ok": "OK",
         "skip": "BỎ QUA",
         "fail": "LỖI",
-        "done": "Xong / Done",
+        "done": "Xong",
         "time": "Thời gian",
         "threads": "Luồng",
-        "no_ffmpeg": "Chưa có ffmpeg. Cài: winget install Gyan.FFmpeg",
-        "no_files": "Không tìm thấy file / No files found",
+        "no_ffmpeg": "Chưa có ffmpeg.",
+        "no_files": "Không tìm thấy file",
         "converting": "Đang chuyển đổi",
         "files": "tệp",
         "scanning": "Đang quét",
         "found": "Tìm thấy",
         "lossless": "không mất dữ liệu",
-        "original": "Gốc / Original",
-        "none": "Không / None",
-        "off": "TẮT",
-        "on": "BẬT",
+        "original": "Gốc",
+        "none": "Không",
         "yes": "CÓ",
         "no": "KHÔNG",
-        "press_enter": "Nhấn Enter / Press Enter...",
-        "back_to_menu": "Quay lại menu / Back to menu",
+        "press_enter": "Nhấn Enter...",
+        "back_to_menu": "Quay lại menu",
         "current_src": "Nguồn hiện tại",
         "target": "Định dạng đích",
-        "pick_target": "Chọn định dạng đích / Pick target format",
         "change_dir": "Đổi thư mục nguồn",
         "settings_hdr": "Cài đặt",
         "quality": "Chất lượng",
@@ -273,34 +276,26 @@ LANG = {
         "keep": "Giữ file gốc",
         "dry_run": "Chạy thử",
         "start_now": "BẮT ĐẦU",
-        "choose_dir_title": "Chọn thư mục / Select directory",
-        "choose_dir_curr": "Dùng thư mục hiện tại / Use current directory",
-        "choose_dir_enter": "Nhập đường dẫn / Enter path manually",
-        "choose_dir_browse": "Duyệt thư mục / Browse",
-        "choose_dir_path": "Đường dẫn / Full path",
-        "choose_dir_invalid": "Đường dẫn không hợp lệ / Invalid path",
-        "choose_dir_pick": "Chọn một mục / Pick an option",
-        "source_type": "Loại nguồn",
-        "local_files": "File trên máy",
-        "youtube": "URL YouTube / Spotify",
+        "choose_dir_title": "Chọn thư mục",
+        "choose_dir_curr": "Dùng thư mục hiện tại",
+        "choose_dir_enter": "Nhập đường dẫn thủ công",
+        "choose_dir_browse": "Duyệt thư mục",
+        "choose_dir_path": "Đường dẫn",
+        "choose_dir_invalid": "Đường dẫn không hợp lệ",
         "enter_urls": "Nhập URL (cách nhau bằng dấu phẩy hoặc khoảng trắng, dòng trống để kết thúc)",
-        "no_urls": "Chưa nhập URL / No URLs entered",
-        "invalid_url": "URL không hợp lệ / Invalid URL",
-        "download_error": "Tải thất bại / Download failed",
+        "no_urls": "Chưa nhập URL",
+        "invalid_url": "URL không hợp lệ",
         "confirm_title": "XÁC NHẬN",
-        "confirm_line": "chuyển đổi",
         "confirm_warn_keep": "File gốc được GIỮ LẠI",
         "confirm_warn_delete": "FILE GỐC SẼ BỊ XOÁ sau mỗi lần chuyển đổi thành công",
-        "confirm_run": "Enter để chạy / Esc để quay lại",
+        "confirm_run": "Nhập y để chạy, q để quay lại",
         "summary_title": "TÓM TẮT",
         "interrupted": "Đã dừng. Đang chờ file hiện tại hoàn tất...",
         "cancelled": "bị huỷ",
         "eta": "còn lại",
         "per_sec": "tệp/giây",
-        "processing": "Đang xử lý",
         "failed_list": "File lỗi",
         "log_at": "Log",
-        "of": "trên",
         "to": "thành",
         "size": "Dung lượng",
         "smaller": "nhỏ hơn",
@@ -309,14 +304,12 @@ LANG = {
         "would_convert": "Sẽ chuyển đổi",
         "src_local": "File trên máy",
         "src_url": "URL YouTube / Spotify",
-        "cfg_saved": "Đã lưu cài đặt",
-        "err_ff": "ffmpeg lỗi",
         "no_output": "không tạo được file đích",
         "deleted": "đã xoá file gốc",
         "downloading": "Đang tải",
-        "playlist": "danh sách",
+        "reused": "đã đúng định dạng đích",
         "src_filter": "Lọc nguồn",
-        "language": "Ngôn ngữ / Language",
+        "language": "Ngôn ngữ",
     },
 }
 
@@ -325,8 +318,15 @@ def tr(key):
     """Translate. Missing key falls back to English, then to the key itself."""
     if L is None:
         return LANG["en"].get(key, key)
-    val = L.get(key) or LANG["en"].get(key, key)
-    return val.split(" / ", 1)[0] if " / " in val else val
+    return L.get(key) or LANG["en"].get(key, key)
+
+
+def ffmpeg_hint():
+    if sys.platform == "win32":
+        return "winget install Gyan.FFmpeg"
+    if sys.platform == "darwin":
+        return "brew install ffmpeg"
+    return "sudo apt install ffmpeg"
 
 
 # --------------------------------------------------------------------------
@@ -346,22 +346,31 @@ CONFIG_PATH = CONFIG_DIR / "config.json"
 # --------------------------------------------------------------------------
 
 CODECS = {
-    ".mp3":  {"name": "MP3 (LAME)",            "codec": "libmp3lame", "quality": ("inv_vbr", 0, 9),   "max_sr": 48000},
+    ".mp3":  {"name": "MP3 (LAME)",            "codec": "libmp3lame", "quality": ("inv_vbr", 0, 9),   "max_sr": 48000,
+              "max_channels": 2},
     ".ogg":  {"name": "OGG (Vorbis)",          "codec": "libvorbis",  "quality": ("vbr", 0, 10),     "max_sr": 96000},
     ".flac": {"name": "FLAC (Lossless)",       "codec": "flac",       "quality": ("level", 0, 8),    "max_sr": 192000},
     ".wav":  {"name": "WAV (PCM 16-bit)",      "codec": "pcm_s16le",  "quality": None,               "max_sr": 192000},
-    ".m4a":  {"name": "AAC (M4A)",             "codec": "aac",        "quality": ("cbr", 96, 320),  "max_sr": 96000},
-    ".opus": {"name": "Opus",                  "codec": "libopus",    "quality": ("cbr", 64, 320),  "max_sr": 48000},
-    ".wma":  {"name": "WMA (Windows Media)",   "codec": "wmav2",      "quality": ("cbr", 64, 320),  "max_sr": 48000},
-    ".ac3":  {"name": "AC3 (Dolby Digital)",   "codec": "ac3",        "quality": ("cbr", 64, 640),  "max_sr": 48000},
+    ".m4a":  {"name": "AAC (M4A)",             "codec": "aac",        "quality": ("cbr", 96, 320),  "max_sr": 96000,
+              "max_channels": 8},
+    # Opus only accepts 8/12/16/24/48 kHz. Asking for 44100 used to fail 100%.
+    # libopus also rejects bitrates above 256 kbps.
+    ".opus": {"name": "Opus",                  "codec": "libopus",    "quality": ("cbr", 64, 256),  "max_sr": 48000,
+              "supported_sr": [8000, 12000, 16000, 24000, 48000], "max_channels": 2},
+    ".wma":  {"name": "WMA (Windows Media)",   "codec": "wmav2",      "quality": ("cbr", 64, 320),  "max_sr": 48000,
+              "max_channels": 2},
+    ".ac3":  {"name": "AC3 (Dolby Digital)",   "codec": "ac3",        "quality": ("cbr", 64, 640),  "max_sr": 48000,
+              "max_channels": 6},
     # ALAC only exists inside an MP4 container. Writing to "*.alac" makes ffmpeg
     # fail with "Unable to choose an output format". The "ipod" muxer is
     # ffmpeg's name for .m4a; passing the .m4a extension as-is does not work.
-    ".alac": {"name": "ALAC (Apple Lossless)", "codec": "alac",       "quality": None,               "max_sr": 96000, "container": "ipod"},
+    ".alac": {"name": "ALAC (Apple Lossless)", "codec": "alac",       "quality": None,               "max_sr": 96000,
+              "container": "ipod", "max_channels": 8},
     # MP2 only accepts discrete bitrates; anything else fails with
     # "bitrate N is not allowed in mp2". quality_params snaps to this table.
     ".mp2":  {"name": "MP2 (MPEG Audio)",      "codec": "mp2",        "quality": ("cbr", 64, 384),  "max_sr": 48000,
-              "allowed": [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384]},
+              "allowed": [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+              "max_channels": 2},
 }
 
 ALL_AUDIO_EXTS = {".mp3", ".ogg", ".flac", ".wav", ".m4a", ".opus",
@@ -397,7 +406,7 @@ class Settings:
         self.normalize = False
         self.strip_meta = False
         self.simplify = False
-        self.keep = False
+        self.keep = True
         self.dry_run = False
         self.strip_diacritics = False
         self.force = False
@@ -412,9 +421,34 @@ class Settings:
 
     @classmethod
     def from_dict(cls, d):
-        kw = dict(d)
-        od = kw.get("output_dir")
-        kw["output_dir"] = Path(od) if od else None
+        """Build from saved JSON, ignoring values of the wrong type.
+
+        config.json is user-editable; a stray string used to crash the app
+        with TypeError on startup.
+        """
+        if not isinstance(d, dict):
+            return cls()
+        kw = {}
+        for field in cls.FIELDS:
+            if field not in d:
+                continue
+            value = d[field]
+            if field == "output_dir":
+                if isinstance(value, (str, Path)) and str(value):
+                    kw[field] = Path(value)
+                elif value is None:
+                    kw[field] = None
+            elif field == "quality":
+                if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10:
+                    kw[field] = value
+            elif field == "sample_rate":
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    kw[field] = value
+            elif field == "channels":
+                if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1, 2):
+                    kw[field] = value
+            elif isinstance(value, bool):
+                kw[field] = value
         return cls(**kw)
 
     def save(self, lang=None):
@@ -507,12 +541,11 @@ _TRAIL_NOISE = re.compile(
 )
 
 _JUNK_CHARS = re.compile(
-    r'[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef'
-    r'\u2500-\u257f\u2580-\u259f\u25a0-\u25ff\u2600-\u26ff'
+    r'[\u2500-\u257f\u2580-\u259f\u25a0-\u25ff\u2600-\u26ff'
     r'\u2700-\u27bf\u2b00-\u2bff\u2000-\u206f'
     r'\u2100-\u214f\u2190-\u21ff\u2300-\u23ff'
     r'\u2400-\u243f\u2440-\u245f\u2460-\u24ff'
-    r'\u2e80-\u2eff\u3000-\u303f\u3200-\u33ff'
+    r'\u3000-\u303f\u3200-\u33ff'
     r'\ufe30-\ufe4f\ufe50-\ufe6f'
     r'\U0001F300-\U0001F9FF\U0001FA00-\U0001FA6F]'
 )
@@ -531,9 +564,11 @@ def simplify_name(name):
         r'\s*[-–—]?\s*[\(\[\{]?\s*(?:feat\.?|ft\.?|featuring|f\.)\s*'
         r'[^\]\)\}]*[\]\)\}]?\s*', ' ', name, flags=re.IGNORECASE
     )
+    # "Artist - Song Title" -> "Song Title": the artist prefix is noise,
+    # the song title is what identifies the file.
     idx = name.find(" - ")
     if idx > 0:
-        name = name[:idx]
+        name = name[idx + 3:]
     name = _JUNK_CHARS.sub("", name)
     name = re.sub(r'[\[\](){}#&,;:!?@$%^*+=<>"\'/\\|~`]', '', name)
     name = re.sub(r'[–—]', '-', name)
@@ -554,8 +589,12 @@ _RESERVED = {"con", "prn", "aux", "nul"} | {f"com{i}" for i in range(1, 10)} \
 
 def safe_stem(name):
     stem = name.rstrip(". ")
-    if stem.lower() in _RESERVED or not stem:
-        return f"_{stem}" if stem else "_"
+    if not stem:
+        return "_"
+    # Windows treats "CON.foo" as the CON device too: only the part before
+    # the first dot matters.
+    if stem.split(".", 1)[0].lower() in _RESERVED:
+        return f"_{stem}"
     return stem
 
 
@@ -577,11 +616,19 @@ def safe_filename(name, max_len=120):
     return safe_stem(name) if name else "untitled"
 
 
-def unique_path(parent, stem, ext, reserved):
-    """Collision-free destination, also reserving names planned this run."""
+def unique_path(parent, stem, ext, reserved, allow_existing=False):
+    """Collision-free destination, also reserving names planned this run.
+
+    allow_existing hands back a path that already exists (convert_file then
+    reports it as skipped) instead of renaming the job to *_1. This keeps a
+    second run into --out from piling up duplicates.
+    """
     path = parent / f"{stem}{ext}"
-    n = 1
     key = str(path).lower()
+    if allow_existing and path.exists() and key not in reserved:
+        reserved.add(key)
+        return path
+    n = 1
     while path.exists() or key in reserved:
         path = parent / f"{stem}_{n}{ext}"
         key = str(path).lower()
@@ -602,7 +649,8 @@ def output_parent(src, settings, root=None):
     return settings.output_dir
 
 
-def get_output_path(src, dst_ext, settings, root=None, create=True, reserved=None):
+def get_output_path(src, dst_ext, settings, root=None, create=True, reserved=None,
+                    allow_existing=False):
     name = src.stem
     if settings.simplify:
         name = simplify_name(name)
@@ -614,7 +662,7 @@ def get_output_path(src, dst_ext, settings, root=None, create=True, reserved=Non
         parent.mkdir(parents=True, exist_ok=True)
     if reserved is None:
         reserved = set()
-    return unique_path(parent, name, dst_ext, reserved)
+    return unique_path(parent, name, dst_ext, reserved, allow_existing=allow_existing)
 
 
 def plan_jobs(files, dst_ext, settings, root=None):
@@ -624,12 +672,15 @@ def plan_jobs(files, dst_ext, settings, root=None):
     strip-diacritics maps two different source names onto one destination:
     checking only dst.exists() would hand both jobs the same path.
     Dry-run must not create directories, so create is disabled there.
+    With an explicit output dir, an existing destination is kept so the
+    job is reported as skipped instead of becoming name_1, name_2, ...
     """
     reserved = set()
     jobs = []
     for f in files:
         dst = get_output_path(f, dst_ext, settings, root,
-                              create=not settings.dry_run, reserved=reserved)
+                              create=not settings.dry_run, reserved=reserved,
+                              allow_existing=bool(settings.output_dir))
         jobs.append((f, dst, get_short_name(f.stem)))
     return jobs
 
@@ -641,14 +692,19 @@ def plan_download_jobs(got, tgt_ext, settings):
     reserved = set()
     jobs = []
     for path, title in got:
-        dst = unique_path(parent, safe_filename(title), tgt_ext, reserved)
+        name = title
+        if settings.simplify:
+            name = simplify_name(name)
+        if settings.strip_diacritics:
+            name = strip_diacritics(name)
+        dst = unique_path(parent, safe_filename(name), tgt_ext, reserved)
         jobs.append((path, dst, title))
     return jobs
 
 
 def get_short_name(name):
     idx = name.find(" - ")
-    return name[:idx] if idx > 0 else name
+    return name[idx + 3:] if idx > 0 else name
 
 
 def format_size(n):
@@ -671,14 +727,40 @@ def fmt_dur(sec):
 
 
 def _match(f, src_ext):
-    if not f.is_file():
+    try:
+        if not f.is_file():
+            return False
+    except OSError:
         return False
     return f.suffix.lower() in (ALL_AUDIO_EXTS if src_ext is None else {src_ext})
 
 
+def _iter_files(d, recursive):
+    """Yield files under d, ignoring unreadable dirs and broken symlinks."""
+    if recursive:
+        for base, _dirs, names in os.walk(d, onerror=lambda _e: None, followlinks=False):
+            for n in names:
+                p = Path(base) / n
+                try:
+                    if p.is_file():
+                        yield p
+                except OSError:
+                    continue
+    else:
+        try:
+            entries = list(d.iterdir())
+        except OSError:
+            return
+        for p in entries:
+            try:
+                if p.is_file():
+                    yield p
+            except OSError:
+                continue
+
+
 def _first_match(d, src_ext, recursive):
-    it = d.rglob("*") if recursive else d.iterdir()
-    return next((f for f in it if _match(f, src_ext)), None)
+    return next((f for f in _iter_files(d, recursive) if _match(f, src_ext)), None)
 
 
 def scan_dirs(root, src_ext):
@@ -686,9 +768,16 @@ def scan_dirs(root, src_ext):
     dirs = []
     if _first_match(root, src_ext, recursive=False) is not None:
         dirs.append(root)
-    for d in sorted(root.iterdir()):
-        if d.is_dir() and _first_match(d, src_ext, recursive=True) is not None:
-            dirs.append(d)
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return dirs
+    for d in entries:
+        try:
+            if d.is_dir() and _first_match(d, src_ext, recursive=True) is not None:
+                dirs.append(d)
+        except OSError:
+            continue
     return dirs
 
 
@@ -706,12 +795,15 @@ def collect_files(dirs, src_ext, exclude=None):
     seen = set()
     out = []
     for d in dirs:
-        for f in d.rglob("*"):
+        for f in _iter_files(d, recursive=True):
             if not _match(f, src_ext):
                 continue
-            if exc and os.path.normcase(str(f.resolve())).startswith(exc + os.sep):
+            try:
+                key = os.path.normcase(str(f.resolve()))
+            except OSError:
                 continue
-            key = os.path.normcase(str(f.resolve()))
+            if exc and key.startswith(exc + os.sep):
+                continue
             if key in seen:
                 continue
             seen.add(key)
@@ -723,7 +815,55 @@ def collect_files(dirs, src_ext, exclude=None):
 # Conversion core
 # --------------------------------------------------------------------------
 
-def build_ffmpeg_cmd(src, dst, codec, codec_info, settings):
+def clamp_sample_rate(codec_info, rate):
+    """Clamp a requested rate to the codec's max and its allowed set."""
+    if rate <= 0:
+        return 0
+    rate = min(int(rate), codec_info["max_sr"])
+    allowed = codec_info.get("supported_sr")
+    if allowed and rate not in allowed:
+        # nearest allowed rate; prefer the higher one on a tie
+        rate = min(allowed, key=lambda r: (abs(r - rate), -r))
+    return rate
+
+
+def probe_audio(path):
+    """Return (sample_rate, channels) for the first audio stream.
+
+    (None, None) when ffprobe is missing or the file cannot be read; ffmpeg
+    then reports the real error later.
+    """
+    try:
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=sample_rate,channels",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, errors="replace", timeout=30,
+        )
+        if p.returncode == 0:
+            data = json.loads(p.stdout or "{}")
+            stream = (data.get("streams") or [{}])[0]
+            sr = int(stream.get("sample_rate") or 0) or None
+            ch = int(stream.get("channels") or 0) or None
+            return sr, ch
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None, None
+
+
+def _needs_probe(codec_info, settings):
+    """Only pay for ffprobe when the source's rate/channels can matter."""
+    return bool(
+        settings.normalize
+        or settings.sample_rate
+        or settings.channels
+        or codec_info.get("supported_sr")
+        or codec_info.get("max_channels")
+        or codec_info["max_sr"] < 192000
+    )
+
+
+def build_ffmpeg_cmd(src, dst, codec, codec_info, settings, src_sr=None, src_channels=None):
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
            # file-level parallelism is the bottleneck; one thread per process
            # avoids oversubscribing cores and is measurably faster in batches
@@ -734,10 +874,27 @@ def build_ffmpeg_cmd(src, dst, codec, codec_info, settings):
     cmd += ["-map_metadata", "-1"] if settings.strip_meta else ["-map_metadata", "0"]
     cmd += ["-c:a", codec]
     cmd += quality_params(codec_info, settings.quality)[0]
-    if settings.sample_rate > 0:
-        cmd += ["-ar", str(min(settings.sample_rate, codec_info["max_sr"]))]
-    if settings.channels > 0:
-        cmd += ["-ac", str(settings.channels)]
+
+    # loudnorm resamples internally (up to 192 kHz), so without -ar the output
+    # balloons and wmav2 refuses anything above 48 kHz. Pin the rate whenever
+    # the filter runs, and clamp anything the codec cannot take.
+    rate = settings.sample_rate
+    if rate <= 0 and settings.normalize:
+        rate = src_sr or min(48000, codec_info["max_sr"])
+    if rate <= 0 and src_sr and src_sr > codec_info["max_sr"]:
+        rate = src_sr
+    if rate > 0:
+        cmd += ["-ar", str(clamp_sample_rate(codec_info, rate))]
+
+    max_ch = codec_info.get("max_channels")
+    channels = settings.channels
+    if channels > 0 and max_ch:
+        channels = min(channels, max_ch)
+    elif channels <= 0 and max_ch and src_channels and src_channels > max_ch:
+        channels = max_ch
+    if channels > 0:
+        cmd += ["-ac", str(channels)]
+
     if settings.normalize:
         # single pass only: loudnorm's integrated loudness is an estimate here.
         # Two-pass is exact but doubles process count.
@@ -764,19 +921,34 @@ def same_format(src, dst, settings):
 def convert_file(src, dst, codec, codec_info, settings, display=None):
     """Convert one file. Returns (status, name, orig_size, new_size, detail).
 
-    The original is unlinked only after ffmpeg exits 0 AND dst is non-empty.
+    The original is unlinked only after ffmpeg exits 0 AND dst is non-empty,
+    and only when settings.keep is off. An in-place re-encode writes a
+    temporary sibling first and replaces the source atomically.
     """
     name = display or get_short_name(src.stem)
-    if src.resolve() == dst.resolve() or dst.exists():
-        return "skip", name, 0, 0, ""
-    if same_format(src, dst, settings):
-        return "skip", name, 0, 0, "same format (use --force to re-encode)"
+    try:
+        same_path = src.resolve() == dst.resolve()
+    except OSError:
+        same_path = False
+    if same_path:
+        if same_format(src, dst, settings):
+            return "skip", name, 0, 0, ""
+        work_dst = dst.with_name(f".{dst.stem}.hiyoconvert.tmp{dst.suffix}")
+    else:
+        if dst.exists():
+            return "skip", name, 0, 0, ""
+        if same_format(src, dst, settings):
+            return "skip", name, 0, 0, "same format (use --force to re-encode)"
+        work_dst = dst
     try:
         orig_size = src.stat().st_size
     except OSError as e:
         return "fail", name, 0, 0, str(e)
 
-    cmd = build_ffmpeg_cmd(src, dst, codec, codec_info, settings)
+    src_sr = src_ch = None
+    if _needs_probe(codec_info, settings):
+        src_sr, src_ch = probe_audio(src)
+    cmd = build_ffmpeg_cmd(src, work_dst, codec, codec_info, settings, src_sr, src_ch)
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     except OSError as e:
@@ -784,21 +956,41 @@ def convert_file(src, dst, codec, codec_info, settings, display=None):
 
     if p.returncode != 0:
         try:
-            dst.unlink(missing_ok=True)
+            work_dst.unlink(missing_ok=True)
         except OSError:
             pass
         return "fail", name, orig_size, 0, _ff_error(p, "ffmpeg")
-    if not dst.exists():
+    if not work_dst.exists():
         return "fail", name, orig_size, 0, tr("no_output")
-    new_size = dst.stat().st_size
+    new_size = work_dst.stat().st_size
     if new_size == 0:
         try:
-            dst.unlink()
+            work_dst.unlink()
         except OSError:
             pass
         return "fail", name, orig_size, 0, tr("no_output")
 
-    if not settings.keep:
+    if same_path:
+        try:
+            os.replace(work_dst, src)
+        except OSError as e:
+            try:
+                work_dst.unlink()
+            except OSError:
+                pass
+            return "fail", name, orig_size, 0, str(e)
+        return "ok", name, orig_size, new_size, ""
+    # Same-dir same-format re-encode: the planner had to pick name_1 because
+    # name.ext was the source. Keep the original name instead of renaming it.
+    replace_src = (not settings.keep and src.parent == dst.parent
+                   and src.suffix.lower() == dst.suffix.lower()
+                   and dst.stem.startswith(src.stem + "_"))
+    if replace_src:
+        try:
+            os.replace(dst, src)
+        except OSError:
+            pass
+    elif not settings.keep:
         try:
             src.unlink()
         except OSError:
@@ -841,6 +1033,7 @@ class Stats:
 
 def _progress_loop(st, start):
     width = 34
+    printed = False
     while not st.stop:
         d, t, ok, sk, fl, cur = st.snapshot()
         pct = (d / t * 100) if t else 100.0
@@ -852,11 +1045,18 @@ def _progress_loop(st, start):
         line1 = (f"  {bar} {pct:5.1f}%  {d}/{t}  "
                  f"{fmt_dur(eta)} {tr('eta')}  {rate:.1f} {tr('per_sec')}")
         short = cur if len(cur) <= 52 else cur[:49] + "..."
-        cprint("\r" + line1.ljust(100), "", "")
-        cprint("\r" + f"  {C.CYN}↳{C.RST} {C.LG}{short}{C.RST}".ljust(100), "", "")
+        line2 = f"  {C.CYN}↳{C.RST} {C.LG}{short}{C.RST}"
+        if printed:
+            sys.stdout.write("\033[2A")
+        sys.stdout.write("\r" + line1 + "\033[K\n")
+        sys.stdout.write("\r" + line2 + "\033[K\n")
+        sys.stdout.flush()
+        printed = True
         time.sleep(0.1)
-    sys.stdout.write("\r" + " " * 100 + "\r" + " " * 100 + "\r")
-    sys.stdout.flush()
+    if printed:
+        # clear both lines and leave the cursor at the start of the first one
+        sys.stdout.write("\033[2A\r\033[K\n\r\033[K\033[1A\r")
+        sys.stdout.flush()
 
 
 def run_batch(jobs, codec, codec_info, settings, threads=None):
@@ -879,7 +1079,8 @@ def run_batch(jobs, codec, codec_info, settings, threads=None):
     try:
         for src, dst, disp in jobs:
             fut[pool.submit(convert_file, src, dst, codec, codec_info, settings, disp)] = src
-        render.start()
+        if sys.stdout.isatty():
+            render.start()
         for f in as_completed(fut):
             try:
                 status, name, osz, nsz, detail = f.result()
@@ -901,7 +1102,8 @@ def run_batch(jobs, codec, codec_info, settings, threads=None):
     finally:
         st.stop = True
         pool.shutdown(wait=True)
-        time.sleep(0.15)
+        if render.is_alive():
+            render.join(timeout=1)
 
     d, t, ok, sk, fl, _ = st.snapshot()
     elapsed = time.time() - start
@@ -921,19 +1123,27 @@ def run_batch(jobs, codec, codec_info, settings, threads=None):
         cprint(f"  {C.LG}{tr('deleted')}: {ok}{C.RST}")
 
     if errors:
-        log = Path.cwd() / "hiyo-convert_errors.log"
-        try:
-            with open(log, "w", encoding="utf-8") as fh:
-                for path, detail in errors:
-                    fh.write(f"{path}\t{detail}\n")
-            cprint(f"\n  {C.YLW}{tr('failed_list')} ({len(errors)}):{C.RST}")
-            for path, detail in errors[:10]:
-                cprint(f"    {C.RED}✗{C.RST} {path.name}  {C.LG}{detail}{C.RST}")
-            if len(errors) > 10:
-                cprint(f"    {C.LG}... +{len(errors) - 10}{C.RST}")
+        # cwd may be read-only (System32, /usr/local/bin); fall back to the
+        # config dir and then the temp dir instead of silently dropping the log.
+        log = None
+        for directory in (Path.cwd(), CONFIG_DIR, Path(tempfile.gettempdir())):
+            candidate = directory / "hiyo-convert_errors.log"
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+                with open(candidate, "w", encoding="utf-8") as fh:
+                    for path, detail in errors:
+                        fh.write(f"{path}\t{detail}\n")
+                log = candidate
+                break
+            except OSError:
+                continue
+        cprint(f"\n  {C.YLW}{tr('failed_list')} ({len(errors)}):{C.RST}")
+        for path, detail in errors[:10]:
+            cprint(f"    {C.RED}✗{C.RST} {path.name}  {C.LG}{detail}{C.RST}")
+        if len(errors) > 10:
+            cprint(f"    {C.LG}... +{len(errors) - 10}{C.RST}")
+        if log:
             cprint(f"  {C.LG}{tr('log_at')}: {log}{C.RST}")
-        except OSError:
-            pass
 
     return {"ok": ok, "skip": sk, "fail": fl, "cancelled": t - d,
             "elapsed": elapsed, "errors": errors, "interrupted": interrupted}
@@ -951,7 +1161,8 @@ _SPOTIFY_URL = re.compile(
 )
 _SPOTIFY_SHORT = re.compile(r"^https?://spotify\.link/", re.IGNORECASE)
 _YT_URL = re.compile(r"^https?://(?:[\w-]+\.)?(?:youtube\.com|youtu\.be)/", re.IGNORECASE)
-_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HiyoConvert/2.2"
+_USER_AGENT = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) HiyoConvert/{__version__}"
+_HTTP_MAX = 8 * 1024 * 1024  # embed pages and redirects are small; don't OOM on a huge body
 
 
 def classify_url(url):
@@ -966,7 +1177,10 @@ def classify_url(url):
 def _http_get(url, timeout=25):
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace"), resp.geturl()
+        body = resp.read(_HTTP_MAX + 1)
+        if len(body) > _HTTP_MAX:
+            raise OSError(f"response larger than {_HTTP_MAX} bytes: {url}")
+        return body.decode("utf-8", "replace"), resp.geturl()
 
 
 def _spotify_parts(url):
@@ -1054,19 +1268,25 @@ def _entry_filepath(info, temp_dir):
         return None
     for item in info.get("requested_downloads") or []:
         path = item.get("filepath") or item.get("_filename")
-        if path and Path(path).exists():
+        if path and Path(path).is_file():
             return Path(path)
     vid = info.get("id") or ""
     ext = info.get("ext") or ""
     if vid and ext:
         path = temp_dir / f"{vid}.{ext}"
-        if path.exists():
+        if path.is_file():
             return path
     if vid:
-        return next(
-            (f for f in temp_dir.iterdir() if f.is_file() and f.name.startswith(vid)),
-            None,
-        )
+        # Exact stem only: a prefix match can pick another video's file or a
+        # leftover .part / .ytdl / .info.json from a parallel download.
+        try:
+            for f in temp_dir.iterdir():
+                if not f.is_file() or f.suffix.lower() in (".part", ".ytdl", ".json", ".temp"):
+                    continue
+                if f.stem == vid:
+                    return f
+        except OSError:
+            return None
     return None
 
 
@@ -1077,9 +1297,12 @@ def download_youtube(url, temp_dir):
     except ImportError:
         cprint(f"  {C.RED}[!] pip install yt-dlp{C.RST}")
         return []
-    out = str(temp_dir / "%(id)s.%(ext)s")
+    # One directory per download: two URLs (or two Spotify tracks resolving to
+    # the same video) must never write the same file or .part concurrently.
+    job_dir = Path(tempfile.mkdtemp(prefix="yt_", dir=temp_dir))
+    out = str(job_dir / "%(id)s.%(ext)s")
     opts = {"format": "bestaudio/best", "outtmpl": out, "quiet": True,
-            "no_warnings": True, "noprogress": True, "noplaylist": True}
+            "no_warnings": True, "noprogress": True, "noplaylist": False}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -1092,7 +1315,7 @@ def download_youtube(url, temp_dir):
     for entry in entries:
         if not entry:
             continue
-        path = _entry_filepath(entry, temp_dir)
+        path = _entry_filepath(entry, job_dir)
         if path:
             got.append((path, entry.get("title") or path.stem))
     if not got:
@@ -1115,11 +1338,13 @@ def download_spotify(url, temp_dir, threads=None):
     tracks = spotify_metadata(url)
     if not tracks:
         return []
+    if len(tracks) >= 100:
+        cprint(f"  {C.YLW}[!] Spotify embed returns at most 100 tracks; "
+               f"only the first 100 of this playlist are used{C.RST}")
     cprint(f"  {C.LG}[Spotify] {len(tracks)}{C.RST}")
 
-    out = str(temp_dir / "%(id)s.%(ext)s")
-    opts = {"format": "bestaudio/best", "outtmpl": out, "quiet": True,
-            "no_warnings": True, "noprogress": True}
+    base_opts = {"format": "bestaudio/best", "quiet": True,
+                 "no_warnings": True, "noprogress": True}
     errors = []
     lock = threading.Lock()
 
@@ -1127,10 +1352,12 @@ def download_spotify(url, temp_dir, threads=None):
         title = track.get("title") or ""
         artist = track.get("artist") or ""
         query = f"{artist} - {title}" if artist else title
+        job_dir = Path(tempfile.mkdtemp(prefix="sp_", dir=temp_dir))
+        opts = dict(base_opts, outtmpl=str(job_dir / "%(id)s.%(ext)s"))
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(f"ytsearch1:{query}", download=True)
-            path = _entry_filepath(info, temp_dir)
+            path = _entry_filepath(info, job_dir)
             if path:
                 return (path, query)
             with lock:
@@ -1350,9 +1577,18 @@ def edit_setting(settings, key, codec_info):
             pass
     elif key == "2":
         p = ask(f"  {C.CYN}›{C.RST} {tr('choose_dir_path')} (blank = {tr('none')}): ").strip()
-        settings.output_dir = Path(p).expanduser().resolve() if p else None
-        if settings.output_dir:
-            settings.output_dir.mkdir(parents=True, exist_ok=True)
+        if p == "\x03":
+            return
+        if not p:
+            settings.output_dir = None
+            return
+        try:
+            out = Path(p).expanduser().resolve()
+            if not settings.dry_run:
+                out.mkdir(parents=True, exist_ok=True)
+            settings.output_dir = out
+        except OSError as e:
+            cprint(f"  {C.YLW}[!] {e}{C.RST}")
     elif key == "3":
         item = pick_menu([(tr("original") if v == 0 else f"{v} Hz", v) for v in SAMPLE_RATES])
         settings.sample_rate = item[1]
@@ -1367,7 +1603,7 @@ def edit_setting(settings, key, codec_info):
     _ = codec_info
 
 
-def confirm(total, src_ext, tgt_ext, codec_info, settings):
+def confirm(total, src_ext, tgt_ext, codec_info, settings, warn_delete=None):
     cprint(f"\n  {C.BOLD}{C.CYN}╒═ {tr('confirm_title')}{C.RST}")
     srcs = tr("all") if src_ext is None else src_ext
     cprint(f"  {C.BOLD}{total}{C.RST} {tr('files')} {C.LG}{srcs}{C.RST} "
@@ -1375,7 +1611,7 @@ def confirm(total, src_ext, tgt_ext, codec_info, settings):
     _, qlabel = quality_params(codec_info, settings.quality)
     bits = [qlabel]
     if settings.sample_rate:
-        sr = min(settings.sample_rate, codec_info["max_sr"])
+        sr = clamp_sample_rate(codec_info, settings.sample_rate)
         bits.append(f"{sr} Hz")
     if settings.channels:
         bits.append("Mono" if settings.channels == 1 else "Stereo")
@@ -1383,14 +1619,16 @@ def confirm(total, src_ext, tgt_ext, codec_info, settings):
         bits.append("loudnorm")
     cprint(f"  {C.LG}{' · '.join(bits)}{C.RST}")
     cprint(f"  {C.LG}→{C.RST} {settings.output_dir or tr('original')}")
-    if settings.keep:
-        cprint(f"  {C.GRN}✓{C.RST} {tr('confirm_warn_keep')}")
-    else:
+    if warn_delete is None:
+        warn_delete = not settings.keep
+    if warn_delete:
         cprint(f"  {C.YLW}{C.BOLD}⚠  {tr('confirm_warn_delete')}{C.RST}")
-    cprint(f"  {C.LG}{tr('confirm_run')}{C.RST}")
-    # strip: a stray space must not count as Enter on a screen that can
-    # delete originals.
-    return ask().strip() == ""
+    else:
+        cprint(f"  {C.GRN}✓{C.RST} {tr('confirm_warn_keep')}")
+    # Explicit y/yes: Enter and a stray Esc must never start a run that can
+    # delete originals. input() cannot see Esc on Windows anyway.
+    ans = ask(f"  {C.LG}{tr('confirm_run')}{C.RST} ").strip().lower()
+    return ans in ("y", "yes")
 
 
 def run_local(settings, root, src_ext, tgt_ext, codec, codec_info, threads=None):
@@ -1410,8 +1648,9 @@ def run_local(settings, root, src_ext, tgt_ext, codec, codec_info, threads=None)
     run_batch(jobs, codec, codec_info, settings, threads)
 
 
-def preview(jobs, tgt_ext, settings):
-    clear_screen()
+def preview(jobs, tgt_ext, settings, interactive=True):
+    if interactive:
+        clear_screen()
     cprint(f"\n  {C.BOLD}{C.CYN}╒═ {tr('dry_run_title')}{C.RST}")
     cprint(f"  {tr('would_convert')} {len(jobs)} {tr('files')} {tr('to')} {tgt_ext}\n")
     for src, dst, _ in jobs[:400]:
@@ -1427,7 +1666,29 @@ def preview(jobs, tgt_ext, settings):
     if len(jobs) > 400:
         cprint(f"  {C.LG}... +{len(jobs) - 400}{C.RST}")
     cprint(f"\n  {C.LG}{tr('confirm_warn_delete') if not settings.keep else tr('confirm_warn_keep')}{C.RST}")
-    press_enter()
+    if interactive:
+        press_enter()
+
+
+def reuse_same_format(jobs, settings):
+    """Downloaded files already in the target format: move, never re-encode.
+
+    Without this a YouTube m4a converted to m4a was reported as SKIP and then
+    deleted with the temp dir, so the user got no output at all.
+    """
+    rest = []
+    moved = 0
+    for src, dst, disp in jobs:
+        if src.suffix.lower() == dst.suffix.lower() and same_format(src, dst, settings):
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                moved += 1
+                continue
+            except OSError:
+                pass
+        rest.append((src, dst, disp))
+    return rest, moved
 
 
 def run_url(settings, tgt_ext, codec, codec_info, threads=None):
@@ -1440,7 +1701,9 @@ def run_url(settings, tgt_ext, codec, codec_info, threads=None):
             cprint(f"  {C.LG}[{kind}]{C.RST} {url}")
         press_enter()
         return
-    if not confirm(len(urls), "URL", tgt_ext, codec_info, settings):
+    # Downloads live in a temp dir that is always removed: the "originals"
+    # warning does not apply here.
+    if not confirm(len(urls), "URL", tgt_ext, codec_info, settings, warn_delete=False):
         raise Abort
 
     temp = Path(tempfile.mkdtemp(prefix="hiyoconvert_yt_"))
@@ -1456,17 +1719,25 @@ def run_url(settings, tgt_ext, codec, codec_info, threads=None):
         batch_settings = Settings.from_dict(settings.to_dict())
         batch_settings.keep = True
         batch_settings.force = settings.force
-        run_batch(jobs, codec, codec_info, batch_settings, threads)
+        jobs, moved = reuse_same_format(jobs, batch_settings)
+        if moved:
+            cprint(f"  {C.LG}{moved} {tr('reused')}{C.RST}")
+        if jobs:
+            run_batch(jobs, codec, codec_info, batch_settings, threads)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
 
-def menu_loop():
+def menu_loop(initial_root=None):
     global L
     cfg = Settings.load()
     settings = cfg or Settings()
     lang = load_saved_lang()
     root = Path.cwd()
+    if initial_root:
+        candidate = Path(initial_root).expanduser()
+        if candidate.is_dir():
+            root = candidate.resolve()
     src_ext = None
     src_type = "local"
     tgt_ext = ".mp3"
@@ -1480,7 +1751,7 @@ def menu_loop():
         L = LANG[lang]
         settings.save(lang)
     if not shutil.which("ffmpeg"):
-        cprint(f"\n  {C.RED}[!] {tr('no_ffmpeg')}{C.RST}\n")
+        cprint(f"\n  {C.RED}[!] {tr('no_ffmpeg')} {ffmpeg_hint()}{C.RST}\n")
         press_enter()
 
     first = True
@@ -1502,28 +1773,33 @@ def menu_loop():
                 raise Abort
             if key == "":
                 break
-            if key == "s":
-                src_type = "url" if src_type == "local" else "local"
+            # [Q] inside a submenu means "back to menu", not "quit the app".
+            try:
+                if key == "s":
+                    src_type = "url" if src_type == "local" else "local"
+                    clear_screen()
+                elif key == "t":
+                    item = pick_menu(TGT_FORMATS)
+                    tgt_ext = item[1]
+                    codec_info = CODECS[tgt_ext]
+                    codec = codec_info["codec"]
+                    clear_screen()
+                elif key == "f" and src_type == "local":
+                    src_ext = pick_menu(SRC_FORMATS)[1]
+                    clear_screen()
+                elif key == "d":
+                    root = pick_directory()
+                    clear_screen()
+                elif key == "l":
+                    lang = choose_language()
+                    L = LANG[lang]
+                    settings.save(lang)
+                    clear_screen()
+                else:
+                    edit_setting(settings, key, codec_info)
+            except Abort:
                 clear_screen()
-            elif key == "t":
-                item = pick_menu(TGT_FORMATS)
-                tgt_ext = item[1]
-                codec_info = CODECS[tgt_ext]
-                codec = codec_info["codec"]
-                clear_screen()
-            elif key == "f" and src_type == "local":
-                src_ext = pick_menu(SRC_FORMATS)[1]
-                clear_screen()
-            elif key == "d":
-                root = pick_directory()
-                clear_screen()
-            elif key == "l":
-                lang = choose_language()
-                L = LANG[lang]
-                settings.save(lang)
-                clear_screen()
-            else:
-                edit_setting(settings, key, codec_info)
+                continue
 
         settings.save(lang)
         clear_screen()
@@ -1548,20 +1824,29 @@ def build_parser():
         description="Batch audio converter. Run with no --to for the interactive menu.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("path", nargs="?", help="source directory")
+    p.add_argument("path", nargs="?", help="source directory, or a YouTube/Spotify URL")
     p.add_argument("--to", dest="to", help="target format: " + " ".join(CODECS.keys()))
     p.add_argument("--src", dest="src", help="only convert this source extension, e.g. .flac")
     p.add_argument("-q", "--quality", type=int, choices=range(1, 11), help="1-10, 10=best")
     p.add_argument("-o", "--out", help="output directory")
     p.add_argument("--sample-rate", type=int, choices=SAMPLE_RATES[1:], help="Hz")
     p.add_argument("--channels", type=int, choices=[1, 2], help="1=mono 2=stereo")
-    p.add_argument("--normalize", action="store_true", help="EBU R128 loudnorm")
-    p.add_argument("--strip-meta", action="store_true", help="drop all metadata")
-    p.add_argument("--simplify", action="store_true", help="clean up filenames")
-    p.add_argument("--strip-diacritics", action="store_true", help="remove Vietnamese tones")
-    p.add_argument("--keep", action="store_true", help="keep originals (default: delete)")
-    p.add_argument("--force", action="store_true", help="re-encode even when source and target formats match")
-    p.add_argument("--dry-run", action="store_true", help="list what would happen")
+    p.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=None,
+                   help="EBU R128 loudnorm")
+    p.add_argument("--strip-meta", action=argparse.BooleanOptionalAction, default=None,
+                   help="drop all metadata")
+    p.add_argument("--simplify", action=argparse.BooleanOptionalAction, default=None,
+                   help="clean up filenames")
+    p.add_argument("--strip-diacritics", action=argparse.BooleanOptionalAction, default=None,
+                   help="remove Vietnamese tones")
+    p.add_argument("--keep", action=argparse.BooleanOptionalAction, default=None,
+                   help="keep originals (default)")
+    p.add_argument("--delete-originals", action="store_true",
+                   help="delete each original after a successful convert")
+    p.add_argument("--force", action="store_true",
+                   help="re-encode even when source and target formats match")
+    p.add_argument("--dry-run", action=argparse.BooleanOptionalAction, default=None,
+                   help="list what would happen")
     p.add_argument("-j", "--threads", type=int, help="parallel ffmpeg processes")
     p.add_argument("--lang", choices=["en", "vi"], help="UI language")
     p.add_argument("--config", action="store_true", help="print saved settings and exit")
@@ -1569,12 +1854,19 @@ def build_parser():
     return p
 
 
+def _cli_exit(summary):
+    """130 on Ctrl+C (shell convention), 1 on failures, 0 otherwise."""
+    if summary["interrupted"]:
+        return 130
+    return 1 if summary["fail"] else 0
+
+
 def run_cli(args):
     global L
     saved = Settings.load()
     lang = args.lang or load_saved_lang() or ("vi" if sys.platform != "win32" else "en")
+    L = LANG[lang]
     if args.config:
-        L = LANG[lang]
         payload = (saved or Settings()).to_dict()
         payload["lang"] = lang
         print(json.dumps(payload, indent=2))
@@ -1584,16 +1876,63 @@ def run_cli(args):
               file=sys.stderr)
         return 2
     if not shutil.which("ffmpeg"):
-        print(f"error: {tr('no_ffmpeg')}", file=sys.stderr)
+        print(f"error: {tr('no_ffmpeg')} {ffmpeg_hint()}", file=sys.stderr)
         return 1
+    if args.threads is not None and args.threads < 1:
+        print("error: --threads must be >= 1", file=sys.stderr)
+        return 2
 
-    L = LANG[lang]
-    tgt_ext = args.to if args.to.startswith(".") else f".{args.to}"
+    tgt_ext = args.to.lower()
+    if not tgt_ext.startswith("."):
+        tgt_ext = f".{tgt_ext}"
     if tgt_ext not in CODECS:
         print(f"error: unknown target {tgt_ext}. Choose from: {' '.join(CODECS.keys())}",
               file=sys.stderr)
         return 2
     codec_info = CODECS[tgt_ext]
+
+    # CLI is stateless: it must not inherit conversion options saved by the
+    # menu (a saved dry_run or channels=1 used to silently change every run).
+    settings = Settings()
+    for flag in ("quality", "normalize", "strip_meta", "simplify",
+                 "strip_diacritics", "keep", "dry_run"):
+        val = getattr(args, flag)
+        if val is not None:
+            setattr(settings, flag, val)
+    if args.delete_originals:
+        settings.keep = False
+    if args.force:
+        settings.force = True
+    if args.out:
+        settings.output_dir = Path(args.out).expanduser().resolve()
+    if args.sample_rate:
+        settings.sample_rate = args.sample_rate
+    if args.channels:
+        settings.channels = args.channels
+    if settings.output_dir and not settings.dry_run:
+        settings.output_dir.mkdir(parents=True, exist_ok=True)
+
+    url_kind = classify_url(args.path) if args.path else None
+    if url_kind:
+        temp = Path(tempfile.mkdtemp(prefix="hiyoconvert_yt_"))
+        try:
+            got = download_urls([(url_kind, args.path)], temp, args.threads)
+            if not got:
+                return 1
+            jobs = plan_download_jobs(got, tgt_ext, settings)
+            batch_settings = Settings.from_dict(settings.to_dict())
+            batch_settings.keep = True
+            batch_settings.force = settings.force
+            jobs, moved = reuse_same_format(jobs, batch_settings)
+            if moved:
+                cprint(f"  {C.LG}{moved} {tr('reused')}{C.RST}")
+            if not jobs:
+                return 0
+            summary = run_batch(jobs, codec_info["codec"], codec_info,
+                                batch_settings, args.threads)
+            return _cli_exit(summary)
+        finally:
+            shutil.rmtree(temp, ignore_errors=True)
 
     root = Path(args.path).expanduser().resolve() if args.path else Path.cwd()
     if not root.is_dir():
@@ -1607,25 +1946,6 @@ def run_cli(args):
               f"{' '.join(sorted(ALL_AUDIO_EXTS))}", file=sys.stderr)
         return 2
 
-    settings = saved or Settings()
-    for flag, attr in (("quality", "quality"), ("normalize", "normalize"),
-                       ("strip_meta", "strip_meta"), ("simplify", "simplify"),
-                       ("strip_diacritics", "strip_diacritics"), ("keep", "keep"),
-                       ("dry_run", "dry_run")):
-        val = getattr(args, flag)
-        if val is not None and val is not False:
-            setattr(settings, attr, val)
-    if args.force:
-        settings.force = True
-    if args.out:
-        settings.output_dir = Path(args.out).expanduser().resolve()
-    if args.sample_rate:
-        settings.sample_rate = args.sample_rate
-    if args.channels:
-        settings.channels = args.channels
-    if settings.output_dir and not settings.dry_run:
-        settings.output_dir.mkdir(parents=True, exist_ok=True)
-
     cprint(f"  {tr('scanning')} {root}...", C.DIM)
     dirs = scan_dirs(root, src_ext)
     files = collect_files(dirs, src_ext, exclude=settings.output_dir)
@@ -1636,21 +1956,28 @@ def run_cli(args):
 
     jobs = plan_jobs(files, tgt_ext, settings, root)
     if settings.dry_run:
-        preview(jobs, tgt_ext, settings)
+        preview(jobs, tgt_ext, settings, interactive=False)
         return 0
     if settings.normalize and codec_info["codec"] in ("pcm_s16le", "alac", "flac"):
         print("note: --normalize on a lossless codec changes the audio, not just its level",
               file=sys.stderr)
     summary = run_batch(jobs, codec_info["codec"], codec_info, settings, args.threads)
-    return 1 if summary["fail"] else 0
+    return _cli_exit(summary)
 
 
 def main():
     args = build_parser().parse_args()
     if args.to or args.config:
-        sys.exit(run_cli(args))
+        try:
+            return run_cli(args)
+        except KeyboardInterrupt:
+            print()
+            return 130
+    if args.path and classify_url(args.path):
+        print("error: a URL needs --to in CLI mode", file=sys.stderr)
+        return 2
     try:
-        menu_loop()
+        menu_loop(initial_root=args.path)
     except Abort:
         clear_screen()
         cprint(f"\n  {C.LG}{tr('done')}{C.RST}\n")

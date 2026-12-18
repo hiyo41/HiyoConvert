@@ -5,7 +5,7 @@
 
 [![CI](https://github.com/hiyo41/HiyoConvert/actions/workflows/ci.yml/badge.svg)](https://github.com/hiyo41/HiyoConvert/actions/workflows/ci.yml)
 
-One menu screen, one progress bar, a CLI for scripting, and 123 tests over the
+One menu screen, one progress bar, a CLI for scripting, and 148 tests over the
 logic that decides filenames, ffmpeg arguments, URL parsing and job planning.
 
 ---
@@ -35,6 +35,8 @@ python hiyo-convert.py "D:\Music" --to mp3 --quality 8
 python hiyo-convert.py "D:\Music" --to opus --out "D:\Out" --keep
 python hiyo-convert.py "D:\Music" --to flac --dry-run
 python hiyo-convert.py "D:\Music" --to m4a --src .wav -j 8
+python hiyo-convert.py "D:\Music" --to mp3 --delete-originals
+python hiyo-convert.py "https://youtu.be/..." --to mp3
 python hiyo-convert.py --config          # show saved settings
 python hiyo-convert.py --version
 python hiyo-convert.py --help
@@ -42,23 +44,31 @@ python hiyo-convert.py --help
 
 | Flag | Meaning |
 | --- | --- |
-| `--to` | target format: `.mp3 .ogg .flac .wav .m4a .opus .wma .ac3 .alac .mp2` |
+| `--to` | target format: `.mp3 .ogg .flac .wav .m4a .opus .wma .ac3 .alac .mp2` (case-insensitive) |
 | `--src` | only convert this source extension, e.g. `--src .flac` |
 | `-q` | quality 1-10, 10 = best |
 | `-o` | output directory (default: alongside the original) |
-| `--sample-rate` | 44100 / 48000 / 96000 / 192000, clamped per codec |
+| `--sample-rate` | 44100 / 48000 / 96000 / 192000, clamped (and snapped) per codec |
 | `--channels` | 1 mono, 2 stereo |
-| `--normalize` | EBU R128 loudnorm |
-| `--strip-meta` | drop all metadata |
-| `--simplify` | clean up filenames |
+| `--normalize` / `--no-normalize` | EBU R128 loudnorm |
+| `--strip-meta` / `--no-strip-meta` | drop all metadata |
+| `--simplify` / `--no-simplify` | clean up filenames |
 | `--strip-diacritics` | `Bài Hát` → `Bai Hat` |
-| `--keep` | keep originals (default: delete after success) |
+| `--keep` / `--no-keep` | keep originals (default) |
+| `--delete-originals` | delete each original after a successful convert |
 | `--force` | re-encode even when source and target extensions match |
-| `--dry-run` | list what would happen, convert nothing, create nothing |
+| `--dry-run` / `--no-dry-run` | list what would happen |
 | `-j` | parallel ffmpeg processes (default: CPU count − 1) |
 | `--lang` | `en` or `vi` for CLI output |
 
-Exit code is 1 if any file failed, so it drops straight into CI.
+**Originals are kept by default.** Deleting them is opt-in with
+`--delete-originals` (or `--no-keep`). The CLI is also stateless: it starts from
+the built-in defaults and only applies flags you pass. Settings saved by the
+menu are not inherited, so a saved `dry_run` or `channels=1` can no longer
+silently change a CLI run. `--config` still prints what the menu has saved.
+
+Exit code is 1 if any file failed and 130 on Ctrl+C, so it drops straight into
+CI.
 
 Same-extension conversions are skipped by default (`mp3 → mp3` only loses
 quality). Pass `--force` when you really want a re-encode.
@@ -84,7 +94,7 @@ quality). Pass `--force` when you really want a re-encode.
   [6] Strip metadata       NO
   [7] Simplify names       NO
   [8] Strip diacritics     NO
-  [9] Keep originals       NO
+  [9] Keep originals       YES
   [0] Dry-run              NO
   ──────────────────────────────────────────────
   [Enter] START        [Q] Quit
@@ -92,10 +102,11 @@ quality). Pass `--force` when you really want a re-encode.
 
 Nothing is sequential. Change any row, press Enter. Before converting you get a
 confirm screen that spells out the codec, the quality, and — in bold — whether
-**originals will be deleted**.
+**originals will be deleted**. It only starts on an explicit `y`/`yes`.
 
 Settings and language persist to `%APPDATA%\HiyoConvert\config.json`
-(`~/.config/hiyoconvert` elsewhere). Configure once.
+(`~/.config/hiyoconvert` elsewhere). Configure once. The CLI ignores those
+conversion settings unless you pass them as flags.
 
 ---
 
@@ -115,14 +126,17 @@ MP2, WavPack, TTA, APE, Speex.
 | FLAC | flac | compression_level 0→8 | 192 kHz |
 | WAV | pcm_s16le | uncompressed | 192 kHz |
 | AAC | aac | CBR 96→320 kbps | 96 kHz |
-| Opus | libopus | CBR 64→320 kbps | 48 kHz |
-| WMA | wmav2 | CBR 64→320 kbps | 48 kHz |
-| AC3 | ac3 | CBR 64→640 kbps | 48 kHz |
+| Opus | libopus | CBR 64→256 kbps | 48 kHz (8/12/16/24/48 only) |
+| WMA | wmav2 | CBR 64→320 kbps | 48 kHz, max 2 channels |
+| AC3 | ac3 | CBR 64→640 kbps | 48 kHz, max 6 channels |
 | ALAC | alac | lossless | 96 kHz |
 | MP2 | mp2 | CBR snapped to 32/48/56/64/80/96/112/128/160/192/224/256/320/384 kbps | 48 kHz |
 
 Quality 1-10 is inverted automatically for MP3, whose `-q:a` scale runs
-backwards. Asking for 192 kHz MP3 clamps to 48 kHz instead of failing.
+backwards. Asking for 192 kHz MP3 clamps to 48 kHz instead of failing; asking
+for 44100 Hz Opus snaps to 48000. Source rate and channel count are probed and
+clamped to what the target codec supports, and `--normalize` pins the output
+rate so `loudnorm` cannot silently upsample everything to 192 kHz.
 
 ---
 
@@ -151,7 +165,9 @@ User input                       Scanner            Converter
 - Output names are **reserved in memory** while jobs are planned, so
   `--simplify` cannot make two files race onto one destination.
 - **Originals are deleted only after** ffmpeg exits 0 *and* the output exists
-  with non-zero size. A failed or empty convert always keeps the source.
+  with non-zero size, and only when you ask for it. A failed or empty convert
+  always keeps the source. An in-place re-encode writes a temporary sibling and
+  replaces the source atomically.
 - ffmpeg's stderr is captured. Failures land in `hiyo-convert_errors.log` with
   the actual reason, not just the path.
 - **Ctrl+C** stops after the file in flight finishes and prints the summary.
@@ -162,15 +178,23 @@ User input                       Scanner            Converter
 ```
 python hiyo-convert.py --to mp3
 # then pick [S] YouTube / Spotify, paste URLs
+
+python hiyo-convert.py "https://youtu.be/..." --to mp3
+# or pass a URL directly on the command line
 ```
 
 - YouTube videos, Shorts and playlists are downloaded with `yt-dlp`; every
   playlist entry is converted.
 - Spotify track, album and playlist links are resolved through Spotify's
   public embed page for title/artist metadata, then each track is searched on
-  YouTube with `yt-dlp`. This is **not** Spotify's audio.
+  YouTube with `yt-dlp`. This is **not** Spotify's audio. The embed page returns
+  at most 100 tracks, and the app says so when that limit is hit.
 - Downloaded titles are sanitized before they become filenames, so characters
   like `/ : ? *` cannot break the output path.
+- Each download runs in its own temp subdirectory, so duplicate URLs or two
+  Spotify tracks resolving to the same video cannot race on one file.
+- If a download is already in the target format it is moved, not re-encoded
+  (and never silently dropped).
 - Files go to a temp dir that is removed afterwards.
 
 ---
@@ -205,18 +229,24 @@ UI layer.
 python -m unittest discover -v
 ```
 
-123 tests. The pure ones need no ffmpeg and no network; the e2e ones skip
-automatically when ffmpeg is absent:
+148 tests. The pure ones need no ffmpeg and no network; the e2e ones
+skip automatically when ffmpeg is absent:
 
 - `quality_params` maps all 10 levels for all 10 codecs, monotonic, in range
-- `simplify_name` strips tags, avoids reserved Windows names, stays idempotent
+- `simplify_name` strips tags, keeps CJK/kana titles, avoids reserved Windows
+  names, stays idempotent
 - `plan_jobs` reserves colliding output names and does not create dirs on dry-run
 - `safe_filename` blocks path traversal and invalid Windows characters
 - `get_output_path` preserves subfolders and collision suffixes
 - `collect_files` dedupes nested directory selections
-- `build_ffmpeg_cmd` always maps audio-only and clamps sample rate
+- `build_ffmpeg_cmd` always maps audio-only, clamps sample rate/channels to the
+  codec, snaps Opus to a valid rate and pins the rate after `loudnorm`
 - Spotify embed parsing handles tracks, albums and playlists
 - `strip_diacritics` handles Đ/đ, which NFKD alone does not decompose
+- `confirm` only accepts an explicit yes
+- downloaded same-format files are moved instead of dropped
+- e2e: Opus at 44100, WMA from 96 kHz/5.1, normalize rate, every target codec at
+  quality 10, MP2, and a CLI dry-run that must not wait on stdin
 
 Development checks:
 

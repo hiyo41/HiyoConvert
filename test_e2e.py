@@ -8,6 +8,8 @@ and the batch surviving a failing file.
 """
 
 import importlib.util
+import json
+import os
 import shutil
 import subprocess
 import sys
@@ -25,17 +27,19 @@ FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
 
 
-def make_audio(path, seconds=1, freq=440):
+def make_audio(path, seconds=1, freq=440, sample_rate=None, channels=None):
     """Synthesize a sine tone. The codec follows the extension: ffmpeg refuses
     to put pcm_s16le in a .flac container, so encode per extension."""
     codec = {".flac": "flac", ".ogg": "libvorbis", ".opus": "libopus",
              ".mp3": "libmp3lame", ".m4a": "aac"}.get(path.suffix.lower(), "pcm_s16le")
-    subprocess.run(
-        [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
-         "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}",
-         "-c:a", codec, str(path)],
-        check=True, capture_output=True,
-    )
+    cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
+           "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}"]
+    if channels:
+        cmd += ["-ac", str(channels)]
+    if sample_rate:
+        cmd += ["-ar", str(sample_rate)]
+    cmd += ["-c:a", codec, str(path)]
+    subprocess.run(cmd, check=True, capture_output=True)
     return path
 
 
@@ -82,12 +86,12 @@ class TestConvertFile(unittest.TestCase):
              "-show_format", "-show_streams", str(path)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
-        return __import__("json").loads(r.stdout or "{}")
+        return json.loads(r.stdout or "{}")
 
     def test_converts_and_deletes_original(self):
         src = make_audio(self.root / "a.wav", freq=440)
         dst = self.root / "a.mp3"
-        s = hc.Settings(quality=8)
+        s = hc.Settings(quality=8, keep=False)
         status, _, orig, new, _ = hc.convert_file(src, dst, "libmp3lame", hc.CODECS[".mp3"], s)
         self.assertEqual(status, "ok")
         self.assertTrue(dst.exists())
@@ -97,6 +101,14 @@ class TestConvertFile(unittest.TestCase):
         info = self._info(dst)
         if info:
             self.assertEqual(info["format"]["format_name"], "mp3")
+
+    def test_keeps_original_by_default(self):
+        src = make_audio(self.root / "kd.wav")
+        s = hc.Settings(quality=8)
+        status, _, _, _, detail = hc.convert_file(src, self.root / "kd.mp3",
+                                                  "libmp3lame", hc.CODECS[".mp3"], s)
+        self.assertEqual(status, "ok", detail)
+        self.assertTrue(src.exists(), "deleting originals must be opt-in")
 
     def test_keep_preserves_original(self):
         src = make_audio(self.root / "b.wav")
@@ -183,6 +195,72 @@ class TestConvertFile(unittest.TestCase):
         status, _, _, _, detail = hc.convert_file(src, self.root / "n.mp3",
                                                   "libmp3lame", hc.CODECS[".mp3"], s)
         self.assertEqual(status, "ok", detail)
+        info = self._info(self.root / "n.mp3")
+        if info and info.get("streams"):
+            # loudnorm upsamples to 192 kHz internally; -ar must pin it back
+            self.assertEqual(int(info["streams"][0]["sample_rate"]), 44100)
+
+    def test_normalize_flac_does_not_upsample(self):
+        src = make_audio(self.root / "nf.wav")
+        s = hc.Settings(quality=8, normalize=True)
+        info = hc.CODECS[".flac"]
+        status, _, _, _, detail = hc.convert_file(src, self.root / "nf.flac",
+                                                  info["codec"], info, s)
+        self.assertEqual(status, "ok", detail)
+        meta = self._info(self.root / "nf.flac")
+        if meta and meta.get("streams"):
+            self.assertEqual(int(meta["streams"][0]["sample_rate"]), 44100)
+
+    def test_opus_accepts_44100_request(self):
+        """Regression: libopus only takes 8/12/16/24/48 kHz."""
+        src = make_audio(self.root / "op.wav")
+        s = hc.Settings(quality=8, sample_rate=44100)
+        info = hc.CODECS[".opus"]
+        dst = self.root / "op.opus"
+        status, _, _, _, detail = hc.convert_file(src, dst, info["codec"], info, s)
+        self.assertEqual(status, "ok", detail)
+        meta = self._info(dst)
+        if meta and meta.get("streams"):
+            self.assertEqual(int(meta["streams"][0]["sample_rate"]), 48000)
+
+    def test_wma_accepts_96k_multichannel_source(self):
+        """Regression: wmav2 rejects >48 kHz and more than 2 channels, with or
+        without loudnorm's internal 192 kHz upsample."""
+        for normalize in (False, True):
+            with self.subTest(normalize=normalize):
+                tag = "n" if normalize else "p"
+                src = make_audio(self.root / f"hi_{tag}.wav",
+                                 sample_rate=96000, channels=6)
+                s = hc.Settings(quality=8, normalize=normalize)
+                info = hc.CODECS[".wma"]
+                dst = self.root / f"hi_{tag}.wma"
+                status, _, _, _, detail = hc.convert_file(src, dst, info["codec"], info, s)
+                self.assertEqual(status, "ok", detail)
+                meta = self._info(dst)
+                if meta and meta.get("streams"):
+                    stream = meta["streams"][0]
+                    self.assertLessEqual(int(stream["sample_rate"]), 48000)
+                    self.assertLessEqual(int(stream["channels"]), 2)
+
+    def test_mp2_target(self):
+        src = make_audio(self.root / "m2.wav")
+        s = hc.Settings(quality=8)
+        info = hc.CODECS[".mp2"]
+        dst = self.root / "m2.mp2"
+        status, _, _, _, detail = hc.convert_file(src, dst, info["codec"], info, s)
+        self.assertEqual(status, "ok", detail)
+        self.assertTrue(dst.exists())
+
+    def test_every_target_codec_converts_at_max_quality(self):
+        """Catch encoder range bugs (Opus rejected 263 kbps, for example)."""
+        for ext, info in hc.CODECS.items():
+            with self.subTest(ext=ext):
+                src = make_audio(self.root / f"all_{ext.lstrip('.')}.flac")
+                s = hc.Settings(quality=10, force=True)
+                dst = self.root / f"all{ext}"
+                status, _, _, _, detail = hc.convert_file(src, dst, info["codec"], info, s)
+                self.assertEqual(status, "ok", detail)
+                self.assertTrue(dst.exists())
 
     def test_same_path_is_skipped(self):
         src = make_audio(self.root / "same.wav")
@@ -205,9 +283,14 @@ class TestRunBatch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        self._old_cwd = Path.cwd()
+        # run_batch writes hiyo-convert_errors.log into cwd; keep that inside
+        # the temp dir so the repo stays clean.
+        os.chdir(self.root)
         hc.L = hc.LANG["en"]
 
     def tearDown(self):
+        os.chdir(self._old_cwd)
         self.tmp.cleanup()
 
     def test_batch_converts_all(self):
@@ -289,12 +372,20 @@ class TestCli(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _env(self):
+        """Isolate saved settings: a developer's real config.json must not
+        change what these tests convert or delete."""
+        env = dict(os.environ)
+        env["APPDATA"] = str(self.root / "appdata")
+        env["XDG_CONFIG_HOME"] = str(self.root / "xdg")
+        return env
+
     def _run(self, *argv):
         # The CLI emits UTF-8 box drawing; this host's default codec is cp1252.
         return subprocess.run(
             [sys.executable, str(Path(__file__).with_name("hiyo-convert.py")), *argv],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            cwd=self.tmp.name, stdin=subprocess.DEVNULL,
+            cwd=self.tmp.name, stdin=subprocess.DEVNULL, env=self._env(),
         )
 
     def test_dry_run_changes_nothing(self):
@@ -305,9 +396,40 @@ class TestCli(unittest.TestCase):
         self.assertFalse((self.src / "d.mp3").exists())
         self.assertIn("d.wav", r.stdout)
 
-    def test_real_run(self):
-        make_audio(self.src / "r.wav")
+    def test_dry_run_does_not_wait_for_stdin(self):
+        """Regression: preview() cleared the screen and waited for Enter even
+        in CLI mode."""
+        make_audio(self.src / "dr.wav")
+        p = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("hiyo-convert.py")),
+             str(self.src), "--to", "mp3", "--dry-run"],
+            cwd=self.tmp.name, env=self._env(), stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        try:
+            p.wait(timeout=60)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        out = p.stdout.read()
+        p.stdin.close()
+        p.stdout.close()
+        p.stderr.close()
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("dr.wav", out)
+
+    def test_real_run_keeps_by_default(self):
+        make_audio(self.src / "rk.wav")
         r = self._run(str(self.src), "--to", "mp3", "-q", "8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.src / "rk.mp3").exists())
+        self.assertTrue((self.src / "rk.wav").exists())
+
+    def test_delete_originals_flag(self):
+        make_audio(self.src / "r.wav")
+        r = self._run(str(self.src), "--to", "mp3", "-q", "8", "--delete-originals")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.src / "r.mp3").exists())
         self.assertFalse((self.src / "r.wav").exists())
@@ -317,6 +439,17 @@ class TestCli(unittest.TestCase):
         r = self._run(str(self.src), "--to", "mp3", "--keep")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.src / "k.wav").exists())
+
+    def test_uppercase_target_is_accepted(self):
+        make_audio(self.src / "up.wav")
+        r = self._run(str(self.src), "--to", "MP3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.src / "up.mp3").exists())
+
+    def test_zero_threads_exits_2(self):
+        make_audio(self.src / "z.wav")
+        r = self._run(str(self.src), "--to", "mp3", "-j", "0")
+        self.assertEqual(r.returncode, 2)
 
     def test_src_filter(self):
         make_audio(self.src / "only.wav")
@@ -350,7 +483,7 @@ class TestCli(unittest.TestCase):
     def test_config_prints_json(self):
         r = self._run("--config")
         self.assertEqual(r.returncode, 0, r.stderr)
-        __import__("json").loads(r.stdout)
+        json.loads(r.stdout)
 
 
 if __name__ == "__main__":
